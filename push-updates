@@ -1,0 +1,96 @@
+#!/bin/bash
+get_pull_request() {
+  curl \
+    "$1" \
+    -H "Authorization: token $GH_TOKEN" \
+    -A "update-repository/0.1" \
+    -s \
+    -S \
+    -H "Content-Type: application/json"
+}
+
+are_head_and_base_in_same_repo() {
+  jq -r '('"$2"'.head.repo.full_name // "head") == ('"$2"'.base.repo.full_name // "base")' "$1"
+}
+
+fatal_error() {
+  echo ::error title="$2"::"$3" >&2
+  (
+  echo "# $2"
+  echo "$3"
+  ) >> "$GITHUB_STEP_SUMMARY"
+  exit $1
+}
+
+notice() {
+  echo ::notice "title=$1::$(echo "$2" | perl -pe 's/\n/%0D/g; s/\r/%0A/g')"
+  (
+    echo "# $1"
+    echo '```'
+    echo "$2"
+    echo '```'
+  ) >> "$GITHUB_STEP_SUMMARY"
+}
+
+shim() {
+  if [ -z "$GITHUB_STEP_SUMMARY" ]; then
+    GITHUB_STEP_SUMMARY=/dev/stderr
+  fi
+  if [ -z "$GITHUB_EVENT_PATH" ]; then
+    export GITHUB_EVENT_PATH=$(mktemp)
+    echo '{}' > "$GITHUB_EVENT_PATH"
+  fi
+}
+
+shim
+
+[ -n "$actor_name" ] || fatal_error 1 'actor-name is required' 'Git requires a commit author'
+[ -n "$actor_email" ] || fatal_error 1 'actor-email is required' 'Git requires a commit author email'
+[ -n "$commit_header" ] || fatal_error 1 'commit message is required' 'Git requires a commit message'
+
+git add -u
+if ! git -c user.name="$actor_name" -c user.email="$actor_email" commit -m "$(
+  echo "$commit_header"
+  echo
+  if [ -n "$commit_body" ]; then
+    echo "$commit_body"
+  fi
+  if [ -n "$comment_reference" ]; then
+    comment_url=$(jq '.comment.html_url // empty' "$GITHUB_EVENT_PATH")
+    if [ -n "$comment_url" ]; then
+      echo "- per $comment_url"
+    fi
+  fi
+)"; then
+  if [ -n "$fail_if_nothing_to_commit" ]; then
+    fatal_error 2 'Nothing to commit' 'Action requires uncommitted content (remove `fail-if-no-commit-needed` if this should not be fatal)'
+  fi
+fi
+
+issue="$(mktemp)"
+jq -r '.issue // empty' "$GITHUB_EVENT_PATH" > "$issue"
+
+pull_request_url="$(jq -r '.pull_request.url // empty' "$issue")"
+if [ -z "$pull_request_url" ]; then
+  fatal_error 3 'Could not find pull_request url' 'Checked .issue.pull_request.url'
+fi
+pull_request_info="$(mktemp)"
+get_pull_request "$pull_request_url" > "$pull_request_info"
+
+pull_request_head_info="$(mktemp)"
+jq .head "$pull_request_info" > "$pull_request_head_info"
+if [ "$(are_head_and_base_in_same_repo "$pull_request_info" '')" = 'false' ]; then
+  fatal_error 4 'Pull request is from a fork' 'In order to trigger CI, this workflow only supports updating PRs in the same repository'
+fi
+pull_request_ref="$(jq -r '.ref // empty' "$pull_request_head_info")"
+if [ -z "$pull_request_ref" ]; then
+  fatal_error 5 'Could not identify ref' 'In order to update a branch, the GitHub json must have a `.ref` field (file a bug?)'
+fi
+error=$(mktemp)
+if ! git push origin "HEAD:$pull_request_ref" 2> "$error"; then
+  git pull --rebase origin "$pull_request_ref" &&
+  git push origin "HEAD:$pull_request_ref" --force-with-lease 2> "$error"
+fi
+if grep -q 'Everything up-to-date' "$error"; then
+  notice 'Nothing to push' "$(cat "$error")"
+fi

@@ -1,0 +1,45 @@
+name: 'Update PR branch'
+description: 'Update PR branch'
+
+inputs:
+  author-name:
+    description: 'Attributed name for commit'
+    required: false
+  author-email:
+    description: 'Attributed email address for commit'
+    required: false
+  commit-message-header:
+    description: 'First line of commit message'
+    required: false
+  commit-message-body:
+    description: 'Lines to include at the beginning of the commit message body'
+    required: false
+  fail-if-no-commit-needed:
+    description: 'Fail if there is nothing to commit'
+    required: false
+  gh-token:
+    description: 'GitHub token (the automatic token should work as long as it has permissions `pull-requests: read` for private repositories)'
+    required: false
+  suppress-comment-reference:
+    description: 'Prevent inclusion of comment reference at end of commit message body'
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - name: Push updates
+      shell: bash
+      env:
+        actor_name: ${{ inputs.author-name || github.actor }}
+        actor_email: ${{ (
+            inputs.author-email ||
+            format('{0}+{1}@users.noreply.github.com', github.actor_id, github.actor_name)
+          ) }}
+        commit_body: ${{ inputs.commit-message-body }}
+        commit_header: ${{ inputs.commit-message-header || 'Automatic Updates' }}
+        comment_reference: ${{ !inputs.suppress-comment-reference }}
+        GH_TOKEN: ${{ inputs.gh-token || github.token }}
+        fail_if_nothing_to_commit: ${{ inputs.fail-if-no-commit-needed }}
+      run: |
+        : Push updates
+        $GITHUB_ACTION_PATH/push-updates
